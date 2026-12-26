@@ -211,22 +211,89 @@
   }
 
   function parseMCQ(text) {
-    var clean = String(text || '').replace(/\r/g, '').replace(/[|]/g, 'I');
-    var lines = clean.split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
-    var optRe = /^\(?([A-Da-d])\s*[).:\-]\s*(.+)$/;
-    var numRe = /^\(?([1-4])\s*[).:\-]\s*(.+)$/;
-    var options = [], qLines = [], cur = null, seenOpt = false;
-    lines.forEach(function (l) {
-      var m = l.match(optRe) || l.match(numRe);
-      if (m && m[2].length > 0) { seenOpt = true; cur = m[2].trim(); options.push(cur); }
-      else if (seenOpt && options.length && l.length < 120 && !/\?$/.test(l)) {
-        options[options.length - 1] += ' ' + l;
-      } else if (!seenOpt) qLines.push(l);
+    var clean = String(text || '').replace(/\r/g, '')
+      .replace(/[|]/g, 'I')
+      .replace(/[©¢]/g, 'C')
+      .replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
+    // Split inline options: "... A) x B) y C) z D) w" possibly all on one line.
+    clean = clean.replace(/\s+([A-Fa-f])\s*[).:\]]\s+/g, function (m, L, off, s) {
+      // only treat as option marker if a previous marker or ? exists before it
+      var before = s.slice(0, off);
+      return (/\?/.test(before) || /(^|\n)\s*\(?[A-Fa-f]\s*[).:\]]/.test(before) || /\s[A-Fa-f]\s*[).:\]]\s/.test(before))
+        ? '\n' + L.toUpperCase() + ') ' : m;
     });
-    var question = qLines.join(' ').replace(/^\d+\s*[).:\-]\s*/, '').trim();
+    var lines = clean.split('\n').map(function (l) {
+      return l.replace(/\s+/g, ' ').trim();
+    }).filter(function (l) {
+      return l && !/^[-_=~.·•\s]+$/.test(l) && !/^page\s*\d+$/i.test(l);
+    });
+    // Marker patterns, incl. common OCR confusions at line start.
+    function markerOf(l, expectedIdx) {
+      var m = l.match(/^[\(\[\{]?\s*([A-Fa-f])\s*[).:\]\-]\s*(.+)$/);
+      if (m) return { idx: m[1].toUpperCase().charCodeAt(0) - 65, text: m[2].trim() };
+      m = l.match(/^[\(\[\{]?\s*([1-6])\s*[).:\]\-]\s*(.+)$/);
+      if (m) return { idx: parseInt(m[1], 10) - 1, text: m[2].trim() };
+      // OCR confusions: 8) -> B, 6) handled above as number, @) -> A, © handled, D read as 0) etc.
+      m = l.match(/^8\s*[).:\]]\s*(.+)$/);
+      if (m && expectedIdx === 1) return { idx: 1, text: m[1].trim() };
+      m = l.match(/^[@]\s*[).:\]]?\s*(.+)$/);
+      if (m && expectedIdx === 0) return { idx: 0, text: m[1].trim() };
+      m = l.match(/^[•·\-–—*]\s+(.+)$/);
+      if (m && expectedIdx > 0) return { idx: expectedIdx, text: m[1].trim() };
+      return null;
+    }
+    var byIdx = {}, order = [], qLines = [], seenOpt = false, lastIdx = -1, rest = [];
+    lines.forEach(function (l) {
+      var mk = markerOf(l, lastIdx + 1);
+      // A marker is trusted if it's the next expected, or any letter once options started,
+      // or A/1 starting options after some question text.
+      var trusted = mk && mk.text.length > 0 && (
+        mk.idx === lastIdx + 1 ||
+        (seenOpt && mk.idx >= 0 && mk.idx <= 5) ||
+        (!seenOpt && mk.idx === 0 && qLines.length > 0));
+      if (trusted) {
+        seenOpt = true; lastIdx = Math.max(lastIdx, mk.idx);
+        if (!byIdx[mk.idx] || mk.text.length > byIdx[mk.idx].length) byIdx[mk.idx] = mk.text;
+        if (order.indexOf(mk.idx) === -1) order.push(mk.idx);
+      } else if (seenOpt) {
+        rest.push({ idx: lastIdx, line: l });
+      } else {
+        qLines.push(l);
+      }
+    });
+    var options = [];
+    if (order.length) {
+      var maxIdx = Math.max.apply(null, order);
+      for (var i = 0; i <= maxIdx; i++) options.push(byIdx[i] || '');
+      // continuation lines belong to the last option unless they look like a new question
+      rest.forEach(function (r) {
+        if (/\?$/.test(r.line) && r.line.length > 40) return;
+        if (options[r.idx] !== undefined) options[r.idx] = (options[r.idx] + ' ' + r.line).trim();
+      });
+      options = options.map(function (o) { return o.replace(/\s+/g, ' ').trim(); });
+      while (options.length && !options[options.length - 1]) options.pop();
+    } else {
+      // No markers at all: question = lines up to first '?' (inclusive);
+      // remaining short lines are treated as unmarked options.
+      var qEnd = -1;
+      for (var j = 0; j < qLines.length; j++) if (/\?/.test(qLines[j])) { qEnd = j; break; }
+      if (qEnd >= 0 && qLines.length - qEnd - 1 >= 3) {
+        options = qLines.slice(qEnd + 1).slice(0, 6);
+        qLines = qLines.slice(0, qEnd + 1);
+      } else if (qLines.length >= 5) {
+        // assume last 4 short lines are options
+        var tail = qLines.slice(-4);
+        if (tail.every(function (l) { return l.length < 90; })) {
+          options = tail; qLines = qLines.slice(0, -4);
+        }
+      }
+    }
+    var question = qLines.join(' ')
+      .replace(/^(question|q)\s*\d*\s*[).:\-]\s*/i, '')
+      .replace(/^\d+\s*[).:\-]\s*/, '')
+      .replace(/\s+/g, ' ').trim();
     return { question: question, options: options.slice(0, 6) };
   }
-
   var api = { buildIndex: buildIndex, answer: answer, parseMCQ: parseMCQ, tokens: tokens };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.ISEngine = api;

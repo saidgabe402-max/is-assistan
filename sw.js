@@ -1,4 +1,4 @@
-const CACHE='is-assistant-v2';
+const CACHE='is-assistant-v3';
 const ASSETS=['.','index.html','app.js','engine.js','data.js','manifest.json',
 'vendor/tesseract.min.js','vendor/worker.min.js','vendor/tesseract-core-lstm.wasm.js',
 'vendor/tesseract-core-simd-lstm.wasm.js','vendor/eng.traineddata.gz.b64'];
