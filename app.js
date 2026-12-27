@@ -19,13 +19,130 @@ var preview = document.getElementById('preview');
 var ocrBtn = document.getElementById('ocrBtn');
 var statusEl = document.getElementById('status');
 var currentFile = null;
+// ---------- Crop step: OCR reads ONLY the question + options inside the frame ----------
+// Crop is stored as fractions of the displayed image, so it survives rotation/resize.
+var cropWrap = document.getElementById('cropWrap');
+var cropStage = document.getElementById('cropStage');
+var cropRectEl = document.getElementById('cropRect');
+var cropToggleBtn = document.getElementById('cropToggleBtn');
+var cropResetBtn = document.getElementById('cropResetBtn');
+var crop = { x: 0, y: 0, w: 1, h: 1 };
+var cropEnabled = true;
+function clampCrop(c) {
+  c.w = Math.min(1, Math.max(0.08, c.w));
+  c.h = Math.min(1, Math.max(0.05, c.h));
+  c.x = Math.min(1 - c.w, Math.max(0, c.x));
+  c.y = Math.min(1 - c.h, Math.max(0, c.y));
+  return c;
+}
+function renderCrop() {
+  if (!cropRectEl) return;
+  cropRectEl.style.display = cropEnabled ? 'block' : 'none';
+  cropRectEl.style.left = (crop.x * 100) + '%';
+  cropRectEl.style.top = (crop.y * 100) + '%';
+  cropRectEl.style.width = (crop.w * 100) + '%';
+  cropRectEl.style.height = (crop.h * 100) + '%';
+  if (cropToggleBtn) cropToggleBtn.textContent = cropEnabled
+    ? 'بدون قص — الصورة كاملة' : 'قصّ الصورة حوالين السؤال';
+}
+function activeCrop() {
+  if (!cropEnabled) return null;
+  if (crop.x <= 0.001 && crop.y <= 0.001 && crop.w >= 0.999 && crop.h >= 0.999) return null;
+  return { x: crop.x, y: crop.y, w: crop.w, h: crop.h };
+}
+if (cropStage && window.PointerEvent) {
+  var drag = null;
+  function stagePoint(e) {
+    var r = cropStage.getBoundingClientRect();
+    return {
+      x: Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width))),
+      y: Math.min(1, Math.max(0, (e.clientY - r.top) / Math.max(1, r.height)))
+    };
+  }
+  cropStage.addEventListener('pointerdown', function (e) {
+    if (!currentFile) return;
+    e.preventDefault();
+    try { cropStage.setPointerCapture(e.pointerId); } catch (err) {}
+    var p = stagePoint(e);
+    var handle = e.target && e.target.dataset ? e.target.dataset.handle : null;
+    if (!cropEnabled) {
+      cropEnabled = true;
+      crop = { x: p.x, y: p.y, w: 0.01, h: 0.01 };
+      drag = { mode: 'new', start: p };
+    } else if (handle) {
+      drag = { mode: handle, start: p, orig: { x: crop.x, y: crop.y, w: crop.w, h: crop.h } };
+    } else if (p.x >= crop.x && p.x <= crop.x + crop.w && p.y >= crop.y && p.y <= crop.y + crop.h) {
+      drag = { mode: 'move', start: p, orig: { x: crop.x, y: crop.y, w: crop.w, h: crop.h } };
+    } else {
+      crop = { x: p.x, y: p.y, w: 0.01, h: 0.01 };
+      drag = { mode: 'new', start: p };
+    }
+    renderCrop();
+  });
+  cropStage.addEventListener('pointermove', function (e) {
+    if (!drag) return;
+    e.preventDefault();
+    var p = stagePoint(e), dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+    if (drag.mode === 'move') {
+      crop.x = drag.orig.x + dx; crop.y = drag.orig.y + dy;
+      crop.w = drag.orig.w; crop.h = drag.orig.h;
+    } else if (drag.mode === 'new') {
+      crop.x = Math.min(drag.start.x, p.x); crop.y = Math.min(drag.start.y, p.y);
+      crop.w = Math.abs(dx); crop.h = Math.abs(dy);
+      // Keep the raw rect while dragging; minimum size is enforced on release.
+      cropRectEl.style.left = (crop.x * 100) + '%';
+      cropRectEl.style.top = (crop.y * 100) + '%';
+      cropRectEl.style.width = (crop.w * 100) + '%';
+      cropRectEl.style.height = (crop.h * 100) + '%';
+      return;
+    } else {
+      var l = drag.orig.x, t = drag.orig.y;
+      var r = drag.orig.x + drag.orig.w, b = drag.orig.y + drag.orig.h;
+      if (drag.mode.indexOf('e') !== -1) r += dx;
+      if (drag.mode.indexOf('w') !== -1) l += dx;
+      if (drag.mode.indexOf('s') !== -1) b += dy;
+      if (drag.mode.indexOf('n') !== -1) t += dy;
+      // Enforce minimum size without flipping the rectangle.
+      if (r - l < 0.08) { if (drag.mode.indexOf('w') !== -1) l = r - 0.08; else r = l + 0.08; }
+      if (b - t < 0.05) { if (drag.mode.indexOf('n') !== -1) t = b - 0.05; else b = t + 0.05; }
+      crop = { x: l, y: t, w: r - l, h: b - t };
+    }
+    clampCrop(crop);
+    renderCrop();
+  });
+  function endDrag() {
+    if (!drag) return;
+    drag = null;
+    clampCrop(crop);
+    renderCrop();
+    statusEl.textContent = 'الإطار جاهز حوالين السؤال والاختيارات. دوس «اقرأ السؤال من الصورة».';
+  }
+  cropStage.addEventListener('pointerup', endDrag);
+  cropStage.addEventListener('pointercancel', endDrag);
+}
+if (cropToggleBtn) cropToggleBtn.addEventListener('click', function () {
+  cropEnabled = !cropEnabled;
+  renderCrop();
+  statusEl.textContent = cropEnabled
+    ? 'حرّك الإطار حوالين السؤال والاختيارات بس.'
+    : 'تمام، هنقرأ الصورة كاملة من غير قص — وهنطلع السؤال والاختيارات بس برضه.';
+});
+if (cropResetBtn) cropResetBtn.addEventListener('click', function () {
+  crop = { x: 0, y: 0, w: 1, h: 1 };
+  cropEnabled = true;
+  renderCrop();
+  statusEl.textContent = 'الإطار رجع على الصورة كلها. حرّكه حوالين السؤال والاختيارات بس.';
+});
 photoInput.addEventListener('change', function () {
   currentFile = photoInput.files[0] || null;
   if (currentFile) {
     preview.src = URL.createObjectURL(currentFile);
-    preview.style.display = 'block';
+    if (cropWrap) cropWrap.style.display = 'block';
+    crop = { x: 0, y: 0, w: 1, h: 1 };
+    cropEnabled = true;
+    renderCrop();
     ocrBtn.disabled = false;
-    statusEl.textContent = 'الصورة جاهزة. دوس «اقرأ السؤال من الصورة».';
+    statusEl.textContent = 'حرّك الإطار حوالين السؤال والاختيارات بس، وبعدين دوس «اقرأ السؤال من الصورة».';
   }
 });
 var workerPromise = null;
@@ -173,7 +290,12 @@ function mergePasses(passes) {
   var question = best.parsed.question;
   var options = best.parsed.options.slice();
   passes.slice(1).forEach(function (p) {
-    if (p.parsed.question.length > question.length + 15) question = p.parsed.question;
+    // Only take a longer stem from another pass if it is clearly the same
+    // question, so surrounding clutter can never creep back in.
+    var qNorm = question.toLowerCase(), pNorm = p.parsed.question.toLowerCase();
+    var sameQuestion = pNorm.indexOf(qNorm.slice(0, 25)) !== -1 ||
+      qNorm.indexOf(pNorm.slice(0, 25)) !== -1;
+    if (sameQuestion && p.parsed.question.length > question.length + 15) question = p.parsed.question;
     p.parsed.options.forEach(function (opt, i) {
       if (!options[i] && opt) options[i] = opt;
       else if (opt && options[i] && opt.length > options[i].length + 12 &&
@@ -195,11 +317,28 @@ function mergePasses(passes) {
     });
   });
   return { question: question, options: options, rawText: rawLines.join('\n'),
-           confidence: best.confidence, passes: passes.length };
+           confidence: best.confidence, passes: passes.length,
+           ignoredExtra: !!(best.parsed.meta && best.parsed.meta.ignoredExtra) };
 }
-async function recognizeBest(file, onStatus) {
+async function recognizeBest(file, onStatus, cropRect) {
   var bmp = await loadBitmap(file);
-  var scaled = drawScaled(bmp);
+  var source = bmp;
+  if (cropRect) {
+    // OCR only the framed region (question + options). Any crop failure
+    // falls back to the full image instead of failing the read.
+    try {
+      var sx = Math.max(0, Math.round(cropRect.x * bmp.width));
+      var sy = Math.max(0, Math.round(cropRect.y * bmp.height));
+      var sw = Math.min(bmp.width - sx, Math.max(10, Math.round(cropRect.w * bmp.width)));
+      var sh = Math.min(bmp.height - sy, Math.max(10, Math.round(cropRect.h * bmp.height)));
+      if (sw < 10 || sh < 10) throw new Error('crop too small');
+      var cropped = document.createElement('canvas');
+      cropped.width = sw; cropped.height = sh;
+      cropped.getContext('2d').drawImage(bmp, sx, sy, sw, sh, 0, 0, sw, sh);
+      source = cropped;
+    } catch (e) { source = bmp; }
+  }
+  var scaled = drawScaled(source);
   var info = toGray(scaled);
   var variants = [
     { name: 'محسّنة', canvas: variantContrast(info), psm: '6' },
@@ -242,15 +381,28 @@ ocrBtn.addEventListener('click', async function () {
   ocrBtn.disabled = true;
   statusEl.textContent = 'بجهّز الصورة وقارئ الصور (أول مرة بياخد ثواني)…';
   try {
-    var merged = await recognizeBest(currentFile, function (s) { statusEl.textContent = s; });
+    var cropRect = activeCrop();
+    var merged;
+    try {
+      merged = await recognizeBest(currentFile, function (s) { statusEl.textContent = s; }, cropRect);
+    } catch (cropErr) {
+      if (!cropRect) throw cropErr;
+      // Cropped read failed entirely: retry once on the full image.
+      statusEl.textContent = 'قراءة الجزء المقصوص ما نفعتش، هجرّب الصورة كاملة…';
+      merged = await recognizeBest(currentFile, function (s) { statusEl.textContent = s; }, null);
+    }
     document.getElementById('question').value = merged.question;
     renderOptions(merged.options.length >= 2 ? merged.options : ['', '', '', '']);
     var rawEl = document.getElementById('rawText');
     if (rawEl) rawEl.value = merged.rawText;
+    var rawDetails = document.getElementById('rawDetails');
+    if (rawDetails) rawDetails.open = false; // raw text stays collapsed
     var n = merged.options.filter(Boolean).length;
     statusEl.textContent = n >= 2
-      ? 'اتقرأ السؤال و' + n + ' اختيارات (' + merged.passes + ' مرحلة قراءة). راجعهم وعدّل أي غلطة، وبعدين دوس «جاوب». النص الكامل تحت لو حاجة ناقصة.'
-      : 'القراءة ما طلعتش اختيارات واضحة. شوف «النص المقروء كامل» تحت وعدّله، أو صوّر صورة أوضح.';
+      ? 'اتقرأ السؤال و' + n + ' اختيارات بس (' + merged.passes + ' مرحلة قراءة).' +
+        (merged.ignoredExtra ? ' تجاهلت أي كلام زيادة حوالين السؤال والاختيارات.' : '') +
+        ' راجعهم وعدّل أي غلطة، وبعدين دوس «جاوب».'
+      : 'القراءة ما طلعتش اختيارات واضحة. جرّب تقصّ الإطار حوالين السؤال والاختيارات بس، أو صوّر صورة أوضح.';
   } catch (e) {
     statusEl.textContent = 'حصلت مشكلة في قراءة الصورة. جرّب صورة أوضح أو اكتب السؤال يدويًا.';
   }
@@ -261,7 +413,8 @@ if (reparseBtn) reparseBtn.addEventListener('click', function () {
   var parsed = ISEngine.parseMCQ(document.getElementById('rawText').value);
   document.getElementById('question').value = parsed.question;
   renderOptions(parsed.options.length >= 2 ? parsed.options : ['', '', '', '']);
-  statusEl.textContent = 'اتحدّث السؤال والاختيارات من النص المعدّل.';
+  statusEl.textContent = 'اتحدّث السؤال والاختيارات بس من النص المعدّل.' +
+    (parsed.meta && parsed.meta.ignoredExtra ? ' تجاهلت أي كلام زيادة حوالين السؤال والاختيارات.' : '');
 });
 document.getElementById('answerBtn').addEventListener('click', function () {
   var q = document.getElementById('question').value.trim();

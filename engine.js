@@ -210,89 +210,306 @@
       matchedBank: bestBank ? bestBank.q.q : null };
   }
 
+  // Extract exactly ONE MCQ (the first complete question: stem + >=3 options)
+  // from OCR text, discarding everything around it: exam headers/footers,
+  // university/course titles, instructions, question numbers, marks, other
+  // questions, surrounding paragraphs, page numbers, URLs and UI chrome.
+  // Returns {question, options, meta:{ignoredExtra, complete}}.
   function parseMCQ(text) {
-    var clean = String(text || '').replace(/\r/g, '')
-      .replace(/[|]/g, 'I')
-      .replace(/[©¢]/g, 'C')
+    var clean = String(text || '').replace(/\r/g, '').replace(/ /g, ' ')
+      .replace(/[©¢]\s*(?=[).:\]])/g, 'C')
+      .replace(/\|\s*(?=[).:\]])/g, 'I')
       .replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
-    // Split inline options: "... A) x B) y C) z D) w" possibly all on one line.
-    clean = clean.replace(/\s+([A-Fa-f])\s*[).:\]]\s+/g, function (m, L, off, s) {
-      // only treat as option marker if a previous marker or ? exists before it
-      var before = s.slice(0, off);
-      return (/\?/.test(before) || /(^|\n)\s*\(?[A-Fa-f]\s*[).:\]]/.test(before) || /\s[A-Fa-f]\s*[).:\]]\s/.test(before))
-        ? '\n' + L.toUpperCase() + ') ' : m;
+
+    // Split inline options: "Which...? A) x B) y C) z D) w" on one line,
+    // or a line that is only "B) y C) z D) w" continuing from the line above.
+    var splitLines = [];
+    clean.split('\n').forEach(function (line) {
+      var re = /(^|\s)([A-Fa-f])\s*[).:\]]\s+/g, hits = [], m;
+      while ((m = re.exec(line)) !== null) {
+        hits.push({ idx: m[2].toUpperCase().charCodeAt(0) - 65,
+                    start: m.index + m[1].length });
+      }
+      var seq = hits.length >= 2 && hits[0].idx <= 1 &&
+        hits.every(function (h, i) { return i === 0 || h.idx === hits[i - 1].idx + 1; });
+      if (!seq && hits.length === 1 && hits[0].idx === 0 && hits[0].start > 10 &&
+          /\?/.test(line.slice(0, hits[0].start))) seq = true;
+      if (seq) {
+        var head = line.slice(0, hits[0].start).trim();
+        if (head) splitLines.push(head);
+        hits.forEach(function (h, i) {
+          var seg = line.slice(h.start, i + 1 < hits.length ? hits[i + 1].start : line.length).trim();
+          if (seg) splitLines.push(seg);
+        });
+      } else {
+        splitLines.push(line);
+      }
     });
-    var lines = clean.split('\n').map(function (l) {
-      return l.replace(/\s+/g, ' ').trim();
-    }).filter(function (l) {
-      return l && !/^[-_=~.·•\s]+$/.test(l) && !/^page\s*\d+$/i.test(l);
+
+    var lines = splitLines.map(function (l) {
+      var t = l.replace(/\s+/g, ' ').trim();
+      return { text: t, blank: !t };
     });
-    // Marker patterns, incl. common OCR confusions at line start.
+
+    function stripQNumber(l) {
+      return l.replace(/^(?:question|q|mcq|item)\s*(?:no\.?|number|#)?\s*\d*\s*[).:\-–—]?\s+/i, '')
+              .replace(/^\(?\d{1,3}\)?\s*[).:\-–—]\s+/, '')
+              .replace(/^[•·\-–—*]\s+/, '').trim();
+    }
+    function startsQuestion(l) {
+      var s = stripQNumber(l).toLowerCase();
+      return /^(which|what|who|whom|whose|when|where|why|how|in which|to which|from which|by which|according to which)\b/.test(s) ||
+        /^(is|are|was|were|do|does|did|can|could|should|would|will|has|have)\b[^.]*\?\s*$/.test(s);
+    }
+    function isTrivial(l) {
+      return !l || /^[-_=~.·•\s]+$/.test(l) ||
+        /^page\s*\d+(\s*(of|\/)\s*\d+)?$/i.test(l) ||
+        /^\d+\s*\/\s*\d+$/.test(l) || /^[-–—]\s*\d+\s*[-–—]$/.test(l) ||
+        /^\d{1,3}$/.test(l);
+    }
+    function isTitleLine(l) {
+      var words = l.split(/\s+/).filter(Boolean);
+      if (words.length < 2 || words.length > 9 || /[?.:;,]$/.test(l)) return false;
+      var eligible = words.filter(function (w) { return /[A-Za-z]{3,}/.test(w); });
+      if (eligible.length < 2) return false;
+      var cap = eligible.filter(function (w) { return /^[A-Z]/.test(w); }).length;
+      return cap >= Math.ceil(eligible.length * 0.7);
+    }
+    function isJunk(l) {
+      var s = l.trim(), low = s.toLowerCase(), words = s.split(/\s+/).filter(Boolean);
+      if (isTrivial(s)) return true;
+      if ((s.match(/[A-Za-z]/g) || []).length < 2) return true;
+      if (!/\?/.test(s) && /(https?:\/\/|www\.|\b[\w.+-]+@[\w-]+\.[\w.]+|\b[\w-]+\.(com|edu|org|net|io)\b)/i.test(s)) return true;
+      if (/^(question|q|mcq)\s*(no\.?|number|#)?\s*\d*\s*([).:\-–—]|of\s*\d+|\/\s*\d+)?$/i.test(s)) return true;
+      if (/^\(?\d+(?:\.\d+)?\s*(marks?|points?|pts?|degrees?)\)?\.?$/i.test(s)) return true;
+      if (/^(total\s+)?(marks?|points?|score|grade|full mark)\s*[:\-]?\s*\d+/i.test(s)) return true;
+      // Instructions (standalone; a topical stem like "Choose the correct
+      // statement about..." is NOT matched and stays as the stem).
+      if (/^(instructions?|directions?)\s*[:\-]?\s*$/i.test(s)) return true;
+      if (/^(please\s+)?(choose|select|pick|mark|circle|tick)\s+(the\s+)?(correct|best|right|most appropriate)?\s*(answer|option|choice|one)\b(\s+(from|of|below|following|the following|the options below|the choices below))*\s*[:.]?$/i.test(s)) return true;
+      if (/^(answer|attempt)\s+(all|the following|each|every)\b/i.test(s) && !/\?/.test(s)) return true;
+      if (/^multiple[-\s]choice(\s+questions?)?\s*[:.]?$/i.test(s)) return true;
+      if (/^true\s*(or|\/)\s*false(\s+questions?)?\s*[:.]?$/i.test(s)) return true;
+      if (/^read\s+(the\s+)?(following|instructions?|questions?)\b/i.test(s) && !/\?/.test(s) && words.length <= 12) return true;
+      if (/^note\s*[:\-]\s*(choose|select|answer|each|all|time|marks?|only)/i.test(s)) return true;
+      if (/^(section|part)\s+([a-z]|\d+|one|two|three|four|five)\b[^?]*$/i.test(s) && words.length <= 8) return true;
+      // Exam header / metadata lines.
+      if (/^(time allowed|duration|exam time|date|day|semester|academic year|level|section|group|name|student name|student id|seat no\.?|code|course code|course|subject|instructor|examiner|signature|total time)\s*[:\-]/i.test(s)) return true;
+      if (/\b(university|faculty|college|institute|academy|ministry of education)\b/i.test(s) &&
+          !startsQuestion(s) && !/\?\s*$/.test(s) && words.length <= 9 &&
+          (isTitleLine(s) || /^(faculty|department|college|school|institute)\b/i.test(s) ||
+           /\b(university|college|institute|academy)\s*$/i.test(s))) return true;
+      if (/^(department|school) of\b/i.test(s) && words.length <= 9 && !/\?/.test(s)) return true;
+      if (/\b(mid-?term|final exam|final examination|quiz|exam paper|examination paper)\b/i.test(s) &&
+          !startsQuestion(s) && !/\?/.test(s) && words.length <= 10) return true;
+      if (/^[A-Za-z& ]+\(?[A-Z]{2,4}\s?\d{3}\)?\s*$/.test(s) && words.length <= 8 && !/\?/.test(s)) return true;
+      if (/^[A-Z]{2,4}\s?\d{3}\s*$/.test(s)) return true;
+      // Screenshot / UI chrome.
+      if (/^(submit|next|previous|prev|back|save|finish( attempt)?|continue|cancel|home|dashboard|menu|search|log ?in|log ?out|sign in|profile|settings|notifications?|my courses?|grades?|calendar|help|close|moodle|google forms|microsoft forms|blackboard|canvas|good luck|best wishes|end of (the )?(exam|questions|test|quiz))\.?$/i.test(s)) return true;
+      if (/^(submit|next|previous|finish attempt|save answers?|time left|time remaining|attempt|started on|completed on|state|status)\b/i.test(s) && words.length <= 6 && !/\?/.test(s)) return true;
+      if (/^\d{1,2}:\d{2}\s*(am|pm)?$/i.test(s) || /^\d{1,3}%$/.test(s)) return true;
+      if (/^(copyright|\(c\)\s*\d{4}|powered by|all rights reserved)/i.test(s)) return true;
+      if (/\bpage\s*\d+\b/i.test(s) && words.length <= 8 && !/\?/.test(s)) return true;
+      if (/^(answer saved|saved|draft saved|not yet answered|answered|flag question|clear my choice)\.?$/i.test(s)) return true;
+      if (/[›»]/.test(s) && words.length <= 8 && !/\?/.test(s)) return true;
+      return false;
+    }
     function markerOf(l, expectedIdx) {
-      var m = l.match(/^[\(\[\{]?\s*([A-Fa-f])\s*[).:\]\-]\s*(.+)$/);
-      if (m) return { idx: m[1].toUpperCase().charCodeAt(0) - 65, text: m[2].trim() };
+      var m = l.match(/^[\(\[\{]?\s*([A-Fa-f])\s*[).:\]\|]\s*(.+)$/);
+      if (m) {
+        var txt = m[2].trim();
+        if (txt && !(startsQuestion(txt) && /\?\s*$/.test(txt) && txt.length > 40)) {
+          return { idx: m[1].toUpperCase().charCodeAt(0) - 65, text: txt, kind: 'letter' };
+        }
+        return null;
+      }
       m = l.match(/^[\(\[\{]?\s*([1-6])\s*[).:\]\-]\s*(.+)$/);
-      if (m) return { idx: parseInt(m[1], 10) - 1, text: m[2].trim() };
-      // OCR confusions: 8) -> B, 6) handled above as number, @) -> A, © handled, D read as 0) etc.
-      m = l.match(/^8\s*[).:\]]\s*(.+)$/);
-      if (m && expectedIdx === 1) return { idx: 1, text: m[1].trim() };
-      m = l.match(/^[@]\s*[).:\]]?\s*(.+)$/);
-      if (m && expectedIdx === 0) return { idx: 0, text: m[1].trim() };
-      m = l.match(/^[•·\-–—*]\s+(.+)$/);
-      if (m && expectedIdx > 0) return { idx: expectedIdx, text: m[1].trim() };
+      if (m && !startsQuestion(m[2]) && !/\?\s*$/.test(m[2].trim())) {
+        return { idx: parseInt(m[1], 10) - 1, text: m[2].trim(), kind: 'number' };
+      }
+      // OCR confusions, only where that letter is the expected next option.
+      if (expectedIdx === 1 && (m = l.match(/^8\s*[).:\]]\s*(.+)$/))) return { idx: 1, text: m[1].trim(), kind: 'letter' };
+      if (expectedIdx === 0 && (m = l.match(/^@\s*[).:\]]?\s*(.+)$/))) return { idx: 0, text: m[1].trim(), kind: 'letter' };
+      if (expectedIdx === 3 && (m = l.match(/^0\s*[).:\]]\s*(.+)$/))) return { idx: 3, text: m[1].trim(), kind: 'letter' };
+      // Bare marker with the punctuation lost by OCR: "B RAM" (never for A,
+      // where "A database is..." would be a false positive).
+      if (expectedIdx > 0 && (m = l.match(/^([A-F])\s+([A-Z0-9].{0,70})$/)) &&
+          m[1].charCodeAt(0) - 65 === expectedIdx) {
+        return { idx: expectedIdx, text: m[2].trim(), kind: 'letter' };
+      }
+      m = l.match(/^[•·\-–—*▪◦]\s+(.+)$/);
+      if (m && !startsQuestion(m[1])) return { idx: expectedIdx, text: m[1].trim(), kind: 'bullet' };
       return null;
     }
-    var byIdx = {}, order = [], qLines = [], seenOpt = false, lastIdx = -1, rest = [];
-    lines.forEach(function (l) {
-      var mk = markerOf(l, lastIdx + 1);
-      // A marker is trusted if it's the next expected, or any letter once options started,
-      // or A/1 starting options after some question text.
-      var trusted = mk && mk.text.length > 0 && (
-        mk.idx === lastIdx + 1 ||
-        (seenOpt && mk.idx >= 0 && mk.idx <= 5) ||
-        (!seenOpt && mk.idx === 0 && qLines.length > 0));
-      if (trusted) {
-        seenOpt = true; lastIdx = Math.max(lastIdx, mk.idx);
-        if (!byIdx[mk.idx] || mk.text.length > byIdx[mk.idx].length) byIdx[mk.idx] = mk.text;
-        if (order.indexOf(mk.idx) === -1) order.push(mk.idx);
-      } else if (seenOpt) {
-        rest.push({ idx: lastIdx, line: l });
-      } else {
-        qLines.push(l);
-      }
-    });
-    var options = [];
-    if (order.length) {
-      var maxIdx = Math.max.apply(null, order);
-      for (var i = 0; i <= maxIdx; i++) options.push(byIdx[i] || '');
-      // continuation lines belong to the last option unless they look like a new question
-      rest.forEach(function (r) {
-        if (/\?$/.test(r.line) && r.line.length > 40) return;
-        if (options[r.idx] !== undefined) options[r.idx] = (options[r.idx] + ' ' + r.line).trim();
-      });
-      options = options.map(function (o) { return o.replace(/\s+/g, ' ').trim(); });
-      while (options.length && !options[options.length - 1]) options.pop();
-    } else {
-      // No markers at all: question = lines up to first '?' (inclusive);
-      // remaining short lines are treated as unmarked options.
-      var qEnd = -1;
-      for (var j = 0; j < qLines.length; j++) if (/\?/.test(qLines[j])) { qEnd = j; break; }
-      if (qEnd >= 0 && qLines.length - qEnd - 1 >= 3) {
-        options = qLines.slice(qEnd + 1).slice(0, 6);
-        qLines = qLines.slice(0, qEnd + 1);
-      } else if (qLines.length >= 5) {
-        // assume last 4 short lines are options
-        var tail = qLines.slice(-4);
-        if (tail.every(function (l) { return l.length < 90; })) {
-          options = tail; qLines = qLines.slice(0, -4);
-        }
-      }
+    function cleanMarks(s) {
+      return s.replace(/\s*[\(\[]\s*\d+(?:\.\d+)?\s*(marks?|points?|pts?)\s*[\)\]]/gi, '')
+              .replace(/\s*[-–—]\s*\d+(?:\.\d+)?\s*(marks?|points?|pts?)\s*$/i, '')
+              .replace(/\s+/g, ' ').trim();
     }
-    var question = qLines.join(' ')
-      .replace(/^(question|q)\s*\d*\s*[).:\-]\s*/i, '')
-      .replace(/^\d+\s*[).:\-]\s*/, '')
-      .replace(/\s+/g, ' ').trim();
-    return { question: question, options: options.slice(0, 6) };
+    function cleanOption(s) {
+      var o = cleanMarks(s);
+      o = o.replace(/(\s+(submit|next|previous|finish attempt))+$/i, '').trim();
+      return o;
+    }
+    function cleanQuestion(q) {
+      q = stripQNumber(q.replace(/\s+/g, ' ').trim());
+      q = q.replace(/^(please\s+)?(choose|select|pick|mark|circle)\s+(the\s+)?(correct|best|right|most appropriate)?\s*(answer|option|choice|one)\b[^:?.]*[:.\-]\s*/i, '');
+      q = q.replace(/^multiple[-\s]choice\s*[:.\-]\s*/i, '');
+      q = cleanMarks(q);
+      // Drop a trailing instruction after the actual question mark.
+      var qm = q.lastIndexOf('?');
+      if (qm > 0 && qm < q.length - 1 &&
+          /\b(choose|select|pick|answer)\b/i.test(q.slice(qm + 1))) q = q.slice(0, qm + 1);
+      q = q.replace(/\s*[-–—:]?\s*(choose|select|pick)\s+(the\s+)?(correct|best)?\s*(answer|option|choice|one)\s*[:.]?$/i, '').trim();
+      // Long joined text: keep only the final question sentence.
+      if (q.length > 260) {
+        var re = /(?:^|[.!:]\s+)(which|what|who|whom|whose|when|where|why|how)\b/gi, mm, last = -1;
+        while ((mm = re.exec(q)) !== null) last = mm.index + (mm[0].length - mm[1].length);
+        if (last > 0) q = q.slice(last).trim();
+      }
+      return q;
+    }
+    function isNewQuestionLine(l) {
+      if (/^(question|q|mcq)\s*(no\.?|#)?\s*\d+\b/i.test(l) &&
+          (startsQuestion(l) || l.length > 25)) return true;
+      if (/^\d{1,3}\s*[).:\-]\s+/.test(l) && (startsQuestion(l) || /\?\s*$/.test(l))) return true;
+      return /^[A-Z]/.test(stripQNumber(l)) && startsQuestion(l) && /\?/.test(l) && l.length >= 25;
+    }
+    function nextMarkerWithin(from, expected, window) {
+      for (var k = from; k < Math.min(lines.length, from + window); k++) {
+        if (lines[k].blank || isJunk(lines[k].text)) continue;
+        var mk = markerOf(lines[k].text, expected);
+        if (mk && mk.idx === expected) return true;
+        if (mk && mk.idx === 0) return false;
+        if (isNewQuestionLine(lines[k].text)) return false;
+      }
+      return false;
+    }
+    // Collect the option block starting at line `start` (an "A" marker).
+    // Junk lines between options are skipped so later options still land;
+    // a new question / restarted A ends the block.
+    function collectBlock(start) {
+      var first = markerOf(lines[start].text, 0);
+      if (!first || first.idx !== 0) return null;
+      var options = [cleanOption(first.text)], used = [start], expected = 1;
+      var contCount = 0;
+      for (var j = start + 1; j < lines.length && expected <= 5; j++) {
+        var l = lines[j].text;
+        if (lines[j].blank || isJunk(l)) {
+          if (!nextMarkerWithin(j + 1, expected, 6)) break;
+          continue;
+        }
+        var mk = markerOf(l, expected);
+        if (mk && mk.idx === expected) {
+          options.push(cleanOption(mk.text)); used.push(j); expected++; contCount = 0; continue;
+        }
+        if (mk && mk.idx === expected + 1 && mk.kind !== 'bullet') {
+          options.push(''); options.push(cleanOption(mk.text)); used.push(j);
+          expected = mk.idx + 1; contCount = 0; continue;
+        }
+        if (mk) break; // restarted A or out-of-sequence: another question
+        if (isNewQuestionLine(l)) break;
+        var prev = options[options.length - 1];
+        var hasNext = nextMarkerWithin(j + 1, expected, 6);
+        var paragraphLike = l.length > 90 && /\.\s*$/.test(l) && !/[,;:\-–—]\s*$/.test(prev);
+        var wrapLike = /^[a-z0-9]/.test(l) || /[,;:\-–—]\s*$/.test(prev) ||
+          /\b(and|or|of|to|the|a|an|with|for|in|on|by|is|are)\s*$/i.test(prev) ||
+          (l.split(/\s+/).length <= 7 && !/\.\s*$/.test(l));
+        if (contCount < 3 && !paragraphLike && (hasNext || wrapLike)) {
+          options[options.length - 1] = cleanOption(prev + ' ' + l);
+          used.push(j); contCount++; continue;
+        }
+        if (hasNext) continue; // intervening paragraph/junk: drop it, keep hunting options
+        break;
+      }
+      while (options.length && !options[options.length - 1]) options.pop();
+      return { options: options, used: used };
+    }
+    // Stem = the lines immediately above the options, cut at any header,
+    // instruction, title, blank line or preceding paragraph sentence.
+    function extractStem(start) {
+      var stemLines = [], used = [], i = start - 1, skipped = 0;
+      while (i >= 0 && skipped < 3 && (lines[i].blank || isJunk(lines[i].text))) { i--; skipped++; }
+      while (i >= 0 && stemLines.length < 4) {
+        var l = lines[i].text;
+        if (lines[i].blank || isJunk(l)) break;
+        if (markerOf(l, 0)) break; // previous question's options
+        var joined = stemLines.join(' ');
+        // A question line above a *complete* stem is another question; above
+        // a fragment ("each record in a table?") it is this stem's first line.
+        if (stemLines.length && isNewQuestionLine(l) &&
+            (startsQuestion(stemLines[0]) || !/\?/.test(joined))) break;
+        if (stemLines.length && /[?:]\s*$/.test(joined) && /\.\s*$/.test(l) && !startsQuestion(l)) break;
+        if (stemLines.length && isTitleLine(l)) break;
+        // Paragraph + question on one line: keep only the question sentence.
+        var piece = l, truncated = false;
+        if (/\?/.test(l)) {
+          var re = /(?:^|[.!:]\s+)(which|what|who|whom|whose|when|where|why|how)\b/gi, mm, last = -1;
+          while ((mm = re.exec(l)) !== null) last = mm.index + (mm[0].length - mm[1].length);
+          if (last > 20) { piece = l.slice(last); truncated = true; }
+        }
+        stemLines.unshift(piece); used.unshift(i);
+        if (truncated || startsQuestion(l)) break;
+        if (/^(consider|given|suppose|assume|read the following|the following)\b/i.test(stripQNumber(l))) break;
+        if (/^(question|q|mcq)\s*(no\.?|#)?\s*\d+\b/i.test(l) || /^\d{1,3}\s*[).:\-]\s+/.test(l)) break;
+        i--;
+      }
+      return { question: cleanQuestion(stemLines.join(' ')), used: used };
+    }
+    function stemLooksValid(q) {
+      return q.length >= 12 && q.split(/\s+/).filter(Boolean).length >= 3 && !isTitleLine(q);
+    }
+    function finish(question, options, used) {
+      var usedSet = {};
+      used.forEach(function (i) { usedSet[i] = true; });
+      var ignoredExtra = lines.some(function (ln, i) {
+        return !usedSet[i] && !ln.blank && !isTrivial(ln.text);
+      });
+      return { question: question, options: options.slice(0, 6),
+               meta: { ignoredExtra: ignoredExtra,
+                       complete: options.filter(Boolean).length >= 3 } };
+    }
+
+    // First complete question wins; remember the first partial as fallback.
+    var fallback = null;
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].blank || isJunk(lines[i].text)) continue;
+      var mk = markerOf(lines[i].text, 0);
+      if (!mk || mk.idx !== 0) continue;
+      var block = collectBlock(i);
+      if (!block || block.options.filter(Boolean).length < 2) continue;
+      var stem = extractStem(i);
+      if (!stemLooksValid(stem.question)) continue;
+      var result = finish(stem.question, block.options, stem.used.concat(block.used));
+      if (block.options.filter(Boolean).length >= 3) return result;
+      if (!fallback) fallback = result;
+    }
+    if (fallback) return fallback;
+
+    // No option markers at all: first question line + the short lines after it.
+    var qIdx = -1;
+    for (var a = 0; a < lines.length; a++) {
+      if (lines[a].blank || isJunk(lines[a].text)) continue;
+      if (startsQuestion(lines[a].text) && (/\?/.test(lines[a].text) || /:\s*$/.test(lines[a].text))) { qIdx = a; break; }
+    }
+    if (qIdx >= 0) {
+      var opts = [], usedIdx = [qIdx];
+      for (var b = qIdx + 1; b < lines.length && opts.length < 6; b++) {
+        var lt = lines[b].text;
+        if (lines[b].blank) { if (opts.length >= 3) break; continue; }
+        if (isJunk(lt)) { if (opts.length >= 3) break; continue; }
+        if (isNewQuestionLine(lt) || lt.length > 110) break;
+        opts.push(cleanOption(lt)); usedIdx.push(b);
+      }
+      if (opts.length >= 3) return finish(cleanQuestion(lines[qIdx].text), opts, usedIdx);
+      return finish(cleanQuestion(lines[qIdx].text), opts, usedIdx);
+    }
+    // Last resort: first non-junk lines only (never headers/instructions).
+    var rest = [], restUsed = [];
+    lines.forEach(function (ln, ix) {
+      if (!ln.blank && !isJunk(ln.text) && rest.length < 4) { rest.push(ln.text); restUsed.push(ix); }
+    });
+    return finish(cleanQuestion(rest.join(' ')), [], restUsed);
   }
   var api = { buildIndex: buildIndex, answer: answer, parseMCQ: parseMCQ, tokens: tokens };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

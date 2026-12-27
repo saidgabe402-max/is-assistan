@@ -23,7 +23,20 @@ button{background:var(--blue);color:#fff;border:0;border-radius:10px;padding:13p
 button.secondary{background:#e8f0f8;color:var(--blue)}
 button:disabled{opacity:.55}
 .row{display:flex;gap:10px}.row>*{flex:1}
-#preview{width:100%;border-radius:10px;display:none;margin-top:10px}
+#preview{width:100%;display:block;border-radius:10px}
+#cropWrap{display:none;margin-top:10px}
+#cropStage{position:relative;direction:ltr;border-radius:10px;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;background:#dbe4ee}
+#cropRect{position:absolute;border:3px solid var(--blue);border-radius:6px;background:rgba(11,95,165,.08);box-shadow:0 0 0 9999px rgba(10,20,35,.5);cursor:move;touch-action:none}
+.cropHandle{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;background:#fff;border:3px solid var(--blue);touch-action:none;z-index:2}
+.cropHandle[data-handle=nw]{left:0;top:0;cursor:nwse-resize}
+.cropHandle[data-handle=n]{left:50%;top:0;cursor:ns-resize}
+.cropHandle[data-handle=ne]{left:100%;top:0;cursor:nesw-resize}
+.cropHandle[data-handle=e]{left:100%;top:50%;cursor:ew-resize}
+.cropHandle[data-handle=se]{left:100%;top:100%;cursor:nwse-resize}
+.cropHandle[data-handle=s]{left:50%;top:100%;cursor:ns-resize}
+.cropHandle[data-handle=sw]{left:0;top:100%;cursor:nesw-resize}
+.cropHandle[data-handle=w]{left:0;top:50%;cursor:ew-resize}
+#cropHint{font-weight:700;color:var(--blue);margin:0 0 8px;line-height:1.7}
 .opt{display:flex;gap:8px;align-items:center;margin-top:8px}.opt span{font-weight:800;color:var(--blue);width:22px}
 #result{display:none;border:2px solid var(--green)}
 #answerText{font-size:20px;font-weight:800;color:var(--green)}
@@ -51,7 +64,26 @@ button:disabled{opacity:.55}
 <label>١) صوّر السؤال أو اختار صورة</label>
 <p class="small" style="margin:4px 0 8px">📸 عشان القراءة تطلع مظبوطة: قرّب الكاميرا لحد ما السؤال والاختيارات يملوا الصورة، صوّر من فوق على طول مش بزاوية، في نور كويس، وابعد عن لمعة الشاشة والضل. لو السؤال على شاشة، سكرين شوت أوضح من التصوير.</p>
 <input id="photo" type="file" accept="image/*" capture="environment">
+<div id="cropWrap">
+<p id="cropHint">✂️ حرّك الإطار حوالين السؤال والاختيارات بس، عشان الكاميرا تقرأ السؤال والاختيارات فقط لا غير. اسحب الإطار نفسه عشان تحرّكه، واسحب الدواير اللي على أطرافه عشان تكبّره أو تصغّره.</p>
+<div id="cropStage">
 <img id="preview" alt="">
+<div id="cropRect">
+<div class="cropHandle" data-handle="nw"></div>
+<div class="cropHandle" data-handle="n"></div>
+<div class="cropHandle" data-handle="ne"></div>
+<div class="cropHandle" data-handle="e"></div>
+<div class="cropHandle" data-handle="se"></div>
+<div class="cropHandle" data-handle="s"></div>
+<div class="cropHandle" data-handle="sw"></div>
+<div class="cropHandle" data-handle="w"></div>
+</div>
+</div>
+<div class="row">
+<button id="cropToggleBtn" class="secondary" type="button">بدون قص — الصورة كاملة</button>
+<button id="cropResetBtn" class="secondary" type="button">إطار كامل</button>
+</div>
+</div>
 <div id="status"></div>
 <button id="ocrBtn" class="secondary" disabled>اقرأ السؤال من الصورة</button>
 </div>
@@ -60,7 +92,7 @@ button:disabled{opacity:.55}
 <label>٢) راجع السؤال والاختيارات (عدّل أي غلطة قراءة)</label>
 <textarea id="question" dir="ltr" placeholder="Question text..."></textarea>
 <div id="options"></div>
-<details style="margin-top:12px">
+<details id="rawDetails" style="margin-top:12px">
 <summary style="font-weight:700;color:var(--blue);cursor:pointer">النص المقروء كامل (لو حاجة ناقصة أو غلط)</summary>
 <textarea id="rawText" dir="ltr" style="min-height:130px;margin-top:8px" placeholder="Full OCR text will appear here..."></textarea>
 <button id="reparseBtn" class="secondary" type="button">استخدم النص ده بعد التعديل</button>
