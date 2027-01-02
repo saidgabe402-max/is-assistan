@@ -5,7 +5,9 @@
   var STOP = new Set(('the a an and or of to in is are was were be been being which what who whom whose when where why how ' +
     'that this these those it its as at by for with from on into about between through during each other more most ' +
     'can could should would may might must shall will do does did done have has had having not no nor but if then than so such ' +
-    'following below above all any both few many much own same only very just also').split(' '));
+    'following below above all any both few many much own same only very just also ' +
+    'define explain discuss describe compare differentiate distinguish list enumerate mention state outline identify illustrate analyse analyze evaluate justify elaborate clarify summarise summarize write give show using used use based following question questions answer answers example examples ' +
+    'advantages disadvantages benefits drawbacks merits demerits').split(' '));
   var SYN = {
     db:['database'], database:['db'], oltp:['transaction','processing'], olap:['analytical','analysis'],
     er:['entity','relationship'], erd:['entity','relationship','diagram'], sdlc:['system','development','life','cycle'],
@@ -21,12 +23,41 @@
     worthwhile:['feasible','feasibility'], worthwhile2:['feasible'], specialist:['expert'],
     several3:['multiple'], short:['brief'], daily:['routine','everyday'], historical:['history','past'],
     trend:['trends','pattern'], trends:['trend'], duplicate:['duplicated','redundancy'],
-    conflicting:['inconsistency','inconsistent'], split:['divided','parts'], several4:['multiple']
+    conflicting:['inconsistency','inconsistent'], split:['divided','parts'], several4:['multiple'],
+    dss:['decision','support','system'], mis:['management','information','system'],
+    eis:['executive','information','system'], ess:['executive','support','system'],
+    tps:['transaction','processing','system'], erp:['enterprise','resource','planning'],
+    crm:['customer','relationship','management'], scm:['supply','chain','management'],
+    bi:['business','intelligence'], etl:['extract','transform','load'],
+    kpi:['key','performance','indicator'], gdss:['group','decision','support'],
+    cdss:['clinical','decision','support'], iis:['intelligent','information','system'],
+    es:['expert','system'], kms:['knowledge','management'], oss:['operations','support'],
+    mss:['management','support'], pcs:['process','control'], ecs:['enterprise','collaboration'],
+    dbms:['database','management','system'], nic:['network','interface','card'],
+    nat:['network','address','translation'], mac:['media','access','control'],
+    vpn:['virtual','private','network'], udp:['user','datagram','protocol'],
+    ml:['machine','learning'], nlp:['natural','language','processing'],
+    advantages:['benefits','pros','merits'], disadvantages:['drawbacks','cons','limitations','demerits'],
+    benefits:['advantages'], drawbacks:['disadvantages','limitations'],
+    phases:['stages','steps'], stages:['phases','steps'], steps:['phases','stages'],
+    types:['kinds','categories','classification'], kinds:['types','categories'],
+    components:['parts','elements','structure'], elements:['components','parts'],
+    characteristics:['features','properties','traits'], features:['characteristics'],
+    functions:['roles','activities','tasks'], role:['function','importance'],
+    importance:['role','significance','value'], objectives:['goals','aims'],
+    organisation:['organization'], organization:['organisation'],
+    manager:['management','decision','maker'], managers:['management'],
+    company:['organization','business','firm'], business:['organization','company'],
+    employee:['worker','staff','user'], customer:['client'],
+    hospital:['clinic','healthcare','patient'], patient:['hospital','clinic'],
+    bank:['banking','financial'], university:['college','education'],
+    shop:['store','retail','supermarket'], store:['shop','retail']
   };
   function stem(w) {
     if (w.length > 5 && w.endsWith('ies')) w = w.slice(0, -3) + 'y';
     else if (w.length > 4 && w.endsWith('es') && !w.endsWith('ss')) w = w.slice(0, -2);
     else if (w.length > 3 && w.endsWith('s') && !w.endsWith('ss')) w = w.slice(0, -1);
+    if (w.length > 5 && w.endsWith('ly')) w = w.slice(0, -2);
     if (w.length > 6 && w.endsWith('ing')) w = w.slice(0, -3);
     else if (w.length > 5 && w.endsWith('ed')) w = w.slice(0, -2);
     if (w.length > 6 && w.endsWith('tion')) w = w.slice(0, -3);
@@ -56,6 +87,16 @@
       docs.push({ kind: 'bank', ref: i, lecture: q.lecture, slide: q.slide, title: q.q,
         text: q.q + ' ' + q.options.join(' ') + ' ' + q.explanation, toks: tokens(all) });
     });
+    (data.essays || []).forEach(function (q, i) {
+      var all = [q.q].concat(q.paraphrases || [], q.keywords || []).join(' ');
+      docs.push({ kind: 'essay', ref: i, lecture: q.lecture, slide: q.slide, title: q.q,
+        text: q.q + ' ' + (q.opening || ''), toks: tokens(all) });
+    });
+    (data.cards || []).forEach(function (c, i) {
+      var all = c.term + ' ' + (c.related || []).join(' ');
+      docs.push({ kind: 'card', ref: i, lecture: c.lecture, slide: c.slide, title: c.term,
+        text: c.term + ' ' + c.definition, toks: tokens(all) });
+    });
     // glossary concept expansion map: term tokens <-> definition tokens
     var concept = new Map();
     (data.glossary || []).forEach(function (g) {
@@ -73,9 +114,20 @@
     });
     var N = docs.length, avgLen = totalLen / N, idf = new Map();
     df.forEach(function (v, t) { idf.set(t, Math.log(1 + (N - v + 0.5) / (v + 0.5))); });
+    (data.cards || []).forEach(function (c) {
+      var tt = tokens(c.term), dt = tokens(c.definition + ' ' + (c.points || []).join(' '));
+      tt.forEach(function (t) {
+        if (!concept.has(t)) concept.set(t, new Set());
+        dt.forEach(function (d) { concept.get(t).add(d); });
+        tt.forEach(function (o) { if (o !== t) concept.get(t).add(o); });
+      });
+    });
     var gloss = (data.glossary || []).map(function (g) {
       return { term: g.term, termToks: new Set(tokens(g.term)), defToks: new Set(tokens(g.definition)) };
-    });
+    }).concat((data.cards || []).map(function (c) {
+      return { term: c.term, termToks: new Set(tokens(c.term)),
+               defToks: new Set(tokens(c.definition + ' ' + (c.points || []).join(' '))) };
+    }));
     return { docs: docs, idf: idf, avgLen: avgLen, concept: concept, data: data, gloss: gloss };
   }
 
@@ -511,7 +563,290 @@
     });
     return finish(cleanQuestion(rest.join(' ')), [], restUsed);
   }
-  var api = { buildIndex: buildIndex, answer: answer, parseMCQ: parseMCQ, tokens: tokens };
+  // ================= Essay / whole-page mode =================
+  // Read the WHOLE image: extract every question on the page (MCQ or essay),
+  // classify each, and compose a structured exam answer from stored data.
+  var ESSAY_VERBS = /^(define|explain|discuss|describe|compare|differentiate|distinguish|list|enumerate|mention|state|outline|identify|illustrate|analyse|analyze|evaluate|justify|elaborate|write|give|show|clarify|summarise|summarize|comment|critically|briefly|in detail)\b/i;
+  function classifyType(q) {
+    var s = String(q || '').toLowerCase();
+    if (/\b(compare|differentiate|distinguish|contrast|difference(s)? between|versus|vs\.?)\b/.test(s)) return 'compare';
+    if (/\b(advantages?|disadvantages?|benefits?|drawbacks?|pros and cons|merits|demerits|limitations? of)\b/.test(s) &&
+        !/\b(compare|differentiate)\b/.test(s)) return 'advdis';
+    if (/\b(phases?|stages?|steps?|process of|life ?cycle|procedure)\b/.test(s) &&
+        /\b(list|explain|describe|discuss|mention|outline|what are|state)\b/.test(s)) return 'steps';
+    if (/^(define|what is meant by|what do you mean by|give (a |the )?definition)/.test(s.trim())) return 'define';
+    if (/^(list|enumerate|mention|state|name|identify)\b/.test(s.trim()) ||
+        /\b(list|enumerate|mention)\b[^?]*\b(types?|kinds?|components?|elements?|characteristics?|features?|functions?|examples?|advantages?|disadvantages?|phases?|stages?|steps?|levels?|categories|objectives?|benefits?|drawbacks?|applications?|uses?)\b/.test(s)) return 'list';
+    if (/\b(scenario|case|suppose|consider the following|a company|a hospital|a bank|a university|an organization|a manager|the manager|in the following situation)\b/.test(s) &&
+        s.length > 160) return 'scenario';
+    return 'explain';
+  }
+  function pageJunk(l) {
+    var s = l.trim(), words = s.split(/\s+/).filter(Boolean);
+    if (!s || /^[-_=~.·•\s]+$/.test(s)) return true;
+    if ((s.match(/[A-Za-z]/g) || []).length < 2) return true;
+    if (/^page\s*\d+/i.test(s) || /^\d{1,3}$/.test(s) || /^\d+\s*\/\s*\d+$/.test(s)) return true;
+    if (/^(time allowed|duration|exam time|date|day|semester|academic year|level|group|name|student name|student id|seat no\.?|code|course code|course|subject|instructor|examiner|signature|total time|total marks?|full mark)\s*[:\-]/i.test(s)) return true;
+    if (/^\(?\d+(?:\.\d+)?\s*(marks?|points?|pts?|degrees?)\)?\.?$/i.test(s)) return true;
+    if (/^(instructions?|directions?)\s*[:\-]?\s*$/i.test(s)) return true;
+    if (/^(answer|attempt)\s+(all|the following|each|every|any|two|three|four|five|\d+)\b/i.test(s) && !/\?/.test(s)) return true;
+    if (/^(please\s+)?(choose|select|pick|mark|circle|tick)\s+(the\s+)?(correct|best|right|most appropriate)?\s*(answer|option|choice|one)\b/i.test(s) && !/\?/.test(s) && words.length <= 12) return true;
+    if (/^(section|part)\s+([a-z]|\d+|one|two|three|four|five)\b/i.test(s) && words.length <= 9 && !/\?/.test(s)) return true;
+    if (/\b(university|faculty|college|institute|academy)\b/i.test(s) && !/\?/.test(s) && words.length <= 9) return true;
+    if (/^(department|school) of\b/i.test(s) && words.length <= 9 && !/\?/.test(s)) return true;
+    if (/\b(mid-?term|final exam|final examination|quiz|exam paper|examination paper)\b/i.test(s) && !/\?/.test(s) && words.length <= 10) return true;
+    if (/^[A-Z]{2,4}\s?\d{3}\s*$/.test(s)) return true;
+    if (/^(submit|next|previous|prev|back|save|finish( attempt)?|continue|cancel|home|dashboard|menu|search|log ?in|log ?out|sign in|profile|settings|good luck|best wishes|end of (the )?(exam|questions|test|quiz))\.?$/i.test(s)) return true;
+    if (/^(true\s*(or|\/)\s*false|multiple[-\s]choice|essay questions?|short answer( questions?)?)\s*[:.]?$/i.test(s)) return true;
+    if (/^(question|q)\s*(no\.?|number|#)?\s*\d*\s*([).:\-–—]|of\s*\d+)?$/i.test(s)) return true;
+    return false;
+  }
+  function questionStart(l) {
+    var s = l.trim();
+    // "Question 2: ..." / "Q3. ..." / "2) ..." / "2. ..."
+    var m = s.match(/^(?:question|q|mcq|item)\s*(?:no\.?|number|#)?\s*(\d{1,2})\s*[).:\-–—]?\s*(.*)$/i);
+    if (m && m[2] && m[2].length >= 8) return { num: +m[1], rest: m[2] };
+    m = s.match(/^\(?(\d{1,2})\)?\s*[).:\-–—]\s+(.+)$/);
+    if (m && m[2].length >= 12 && (ESSAY_VERBS.test(m[2]) || /^(which|what|who|when|where|why|how|in which)\b/i.test(m[2]) || /\?/.test(m[2]) || /^[A-Z]/.test(m[2]))) {
+      return { num: +m[1], rest: m[2] };
+    }
+    if (ESSAY_VERBS.test(s) && s.length >= 15) return { num: null, rest: s };
+    if (/^(which|what|who|whom|whose|when|where|why|how|in which|to which|according to)\b/i.test(s) && s.length >= 20) return { num: null, rest: s };
+    return null;
+  }
+  // Extract ALL questions from a page of OCR text, in order.
+  // Returns [{kind:'mcq'|'essay', question, options?, type}]
+  function extractQuestions(text) {
+    var clean = String(text || '').replace(/\r/g, '').replace(/ /g, ' ')
+      .replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
+    var rawLines = clean.split('\n').map(function (l) { return l.replace(/\s+/g, ' ').trim(); });
+    // Segment by question starts; lines before the first start are preamble.
+    var segments = [], cur = null;
+    rawLines.forEach(function (l) {
+      if (!l) { if (cur) cur.lines.push(''); return; }
+      if (pageJunk(l)) return;
+      var qs = questionStart(l);
+      // A numbered start always opens a new question; an unnumbered verb/wh
+      // start opens one only if current segment already looks complete
+      // (has options, or ends with ? / a full stem) — avoids splitting a
+      // wrapped stem whose second line begins with e.g. "how ...".
+      var opens = false;
+      if (qs) {
+        if (!cur) opens = true;
+        else if (qs.num != null) opens = true;
+        else {
+          var curText = cur.lines.join(' ');
+          var hasOptions = /(^|\s)[A-D]\s*[).:\]]\s+\S/.test(curText) &&
+                           /(^|\s)[B-D]\s*[).:\]]\s+\S/.test(curText);
+          opens = hasOptions || /\?\s*$/.test(curText.trim()) ||
+                  (cur.lines.filter(Boolean).length >= 2 && /[.:]\s*$/.test(curText.trim()));
+        }
+      }
+      if (opens) {
+        cur = { lines: [qs.rest] };
+        segments.push(cur);
+      } else if (cur) {
+        cur.lines.push(l);
+      }
+      // else: preamble/header text before first question — dropped
+    });
+    // No detectable starts: fall back to single-question handling.
+    if (!segments.length) {
+      var p = parseMCQ(text);
+      if (p.options.filter(Boolean).length >= 2 && p.question.length >= 10) {
+        return [{ kind: 'mcq', question: p.question, options: p.options, type: 'mcq' }];
+      }
+      var body = rawLines.filter(function (l) { return l && !pageJunk(l); }).join(' ').trim();
+      if (body.length >= 15) return [{ kind: 'essay', question: body, type: classifyType(body) }];
+      return [];
+    }
+    var out = [];
+    segments.forEach(function (seg) {
+      var segText = seg.lines.join('\n');
+      var parsed = parseMCQ(segText);
+      var nOpts = parsed.options.filter(Boolean).length;
+      // MCQ only if real option markers exist in the segment (parseMCQ's
+      // no-marker fallback must not turn essay lines into fake options).
+      var hasMarkers = /(^|\n)\s*[\(\[]?[A]\s*[).:\]]\s+\S/.test(segText) &&
+                       /(^|\n)\s*[\(\[]?[B]\s*[).:\]]\s+\S/.test(segText);
+      var inlineMarkers = /\bA\s*[).:\]]\s+\S+.*\bB\s*[).:\]]\s+\S+.*\bC\s*[).:\]]\s+\S+/.test(segText.replace(/\n/g, ' '));
+      if ((hasMarkers || inlineMarkers) && nOpts >= 2 && parsed.question.length >= 10) {
+        out.push({ kind: 'mcq', question: parsed.question, options: parsed.options, type: 'mcq' });
+      } else {
+        // Essay stem: join lines, cut trailing marks/instructions.
+        var stem = seg.lines.filter(Boolean).join(' ')
+          .replace(/\s*[\(\[]\s*\d+(?:\.\d+)?\s*(marks?|points?|pts?)\s*[\)\]]/gi, '')
+          .replace(/\s+/g, ' ').trim();
+        if (stem.length >= 12) out.push({ kind: 'essay', question: stem, type: classifyType(stem) });
+      }
+    });
+    return out;
+  }
+  function detectMode(text) {
+    var qs = extractQuestions(text);
+    var mcq = qs.filter(function (q) { return q.kind === 'mcq'; }).length;
+    var essay = qs.length - mcq;
+    return { questions: qs, mcq: mcq, essay: essay,
+             mode: qs.length === 0 ? 'none' : (mcq && essay ? 'mixed' : (mcq ? 'mcq' : 'essay')) };
+  }
+
+  function retrieve(idx, question, kinds, limit) {
+    var qToks = tokens(question);
+    var qMap = expand(qToks, idx, 0.3);
+    var qSet = new Set(qToks);
+    var qWeight = 0;
+    qSet.forEach(function (t) { qWeight += (idx.idf.get(t) || 1); });
+    return idx.docs.filter(function (d) { return kinds.indexOf(d.kind) !== -1; })
+      .map(function (d) {
+        var dSet = new Set(d.toks);
+        var ov = 0; qSet.forEach(function (t) { if (dSet.has(t)) ov += (idx.idf.get(t) || 1); });
+        return { doc: d, s: bm25(qMap, d, idx), ratio: ov / Math.max(qWeight, 1) };
+      })
+      .filter(function (x) { return x.s > 0; })
+      .sort(function (a, b) { return (b.s * (0.4 + b.ratio)) - (a.s * (0.4 + a.ratio)); })
+      .slice(0, limit || 5);
+  }
+  var ABBR = { DSS: 'Decision Support System (DSS)', MIS: 'Management Information System (MIS)',
+    EIS: 'Executive Information System (EIS)', TPS: 'Transaction Processing System (TPS)',
+    ERP: 'Enterprise Resource Planning (ERP)', CRM: 'Customer Relationship Management (CRM)',
+    SCM: 'Supply Chain Management (SCM)', DBMS: 'Database Management System (DBMS)',
+    SDLC: 'Systems Development Life Cycle (SDLC)', GDSS: 'Group Decision Support System (GDSS)',
+    OLTP: 'Online Transaction Processing (OLTP)', OLAP: 'Online Analytical Processing (OLAP)' };
+  function expandAbbreviations(s) {
+    return String(s).replace(/\b(DSS|MIS|EIS|TPS|ERP|CRM|SCM|DBMS|SDLC|GDSS|OLTP|OLAP)\b/, function (m) {
+      return ABBR[m] || m;
+    });
+  }
+  function cleanSentence(s) {
+    return String(s || '').replace(/\s+/g, ' ').trim();
+  }
+  // Compose a structured essay answer from stored data.
+  // opts: {length:'short'|'full'}
+  function answerEssay(idx, question, opts) {
+    opts = opts || {};
+    var full = opts.length !== 'short';
+    var type = classifyType(question);
+    var essayHits = retrieve(idx, question, ['essay'], 4);
+    var cardHits = retrieve(idx, question, ['card'], 4);
+    var slideHits = retrieve(idx, question, ['slide'], 5);
+    var bankHits = retrieve(idx, question, ['bank'], 3);
+    var best = essayHits[0] || null;
+    var bestEssay = best ? idx.data.essays[best.doc.ref] : null;
+    var strong = best && (best.ratio >= 0.45 || (best.ratio >= 0.32 && best.s >= 14));
+    var result = { type: type, opening: '', points: [], table: null, example: '',
+                   conclusion: '', ar: '', source: null, excerpt: '',
+                   confidence: 0.3, matched: null };
+    if (strong && bestEssay) {
+      result.opening = expandAbbreviations(bestEssay.opening || '');
+      result.points = (bestEssay.points || []).map(function (p) { return { h: p.h, t: p.t }; });
+      result.example = bestEssay.example || '';
+      result.conclusion = bestEssay.conclusion || '';
+      result.ar = bestEssay.ar || '';
+      result.source = { lecture: bestEssay.lecture, slide: bestEssay.slide };
+      result.matched = bestEssay.q;
+      result.confidence = Math.max(0.45, Math.min(0.95, 0.4 + best.ratio * 0.6));
+    } else {
+      // Compose from concept cards + corpus.
+      var cards = cardHits.map(function (x) { return idx.data.cards[x.doc.ref]; });
+      var main = cards[0] || null;
+      if (main) {
+        result.opening = main.definition;
+        result.points = (main.points || []).map(function (p) {
+          var m = String(p).match(/^([^:—-]{2,45})[:—-]\s*(.+)$/);
+          return m ? { h: m[1].trim(), t: m[2].trim() } : { h: '', t: String(p) };
+        });
+        result.example = main.example || '';
+        result.ar = main.ar || '';
+        result.source = { lecture: main.lecture, slide: main.slide };
+        result.matched = main.term;
+      }
+      // Add corpus lines that add new information.
+      var seen = {};
+      result.points.forEach(function (p) { seen[(p.h + p.t).toLowerCase().slice(0, 40)] = true; });
+      var qSet = new Set(tokens(question));
+      slideHits.forEach(function (x) {
+        if (result.points.length >= (full ? 7 : 4)) return;
+        var lines = x.doc.text.split('\n').map(cleanSentence)
+          .filter(function (l) { return l.length >= 35 && l.length <= 220 && /[a-z]/.test(l); });
+        lines.sort(function (a, b) {
+          return overlapScore(tokens(b), qSet, idx) - overlapScore(tokens(a), qSet, idx);
+        });
+        if (lines.length && overlapScore(tokens(lines[0]), qSet, idx) > 2) {
+          var key = lines[0].toLowerCase().slice(0, 40);
+          if (!seen[key]) {
+            seen[key] = true;
+            result.points.push({ h: x.doc.title && x.doc.title.length <= 45 ? x.doc.title : '', t: lines[0] });
+            if (!result.source) result.source = { lecture: x.doc.lecture, slide: x.doc.slide };
+          }
+        }
+      });
+      if (!result.opening && slideHits.length) {
+        var d0 = slideHits[0].doc;
+        var ls = d0.text.split('\n').map(cleanSentence).filter(function (l) { return l.length >= 40; });
+        result.opening = ls[0] || '';
+        if (!result.source) result.source = { lecture: d0.lecture, slide: d0.slide };
+      }
+      // MCQ-bank knowledge as extra supporting points.
+      bankHits.forEach(function (x) {
+        if (result.points.length >= (full ? 8 : 5)) return;
+        var bq = idx.data.bank[x.doc.ref];
+        if (x.ratio >= 0.35 && bq.explanation) {
+          var key = bq.explanation.toLowerCase().slice(0, 40);
+          if (!seen[key]) { seen[key] = true; result.points.push({ h: '', t: bq.explanation }); }
+        }
+      });
+      var topRatio = Math.max(best ? best.ratio : 0, cardHits.length ? cardHits[0].ratio : 0);
+      result.confidence = Math.max(0.2, Math.min(0.8, 0.3 + topRatio * 0.55));
+      if (!result.conclusion) {
+        result.conclusion = 'In short, this is a core idea in the course, and the points above cover what the examiner expects.';
+      }
+      if (!result.ar && main) result.ar = main.ar || '';
+    }
+    // Compare: build a two-column table when points carry "X: ... | Y: ..."
+    // or when two concept cards match the two sides.
+    if (type === 'compare') {
+      var rows = [];
+      result.points.forEach(function (p) {
+        var parts = String(p.t).split('|').map(function (x) { return x.trim(); });
+        if (parts.length === 2) rows.push({ aspect: p.h || '', a: parts[0], b: parts[1] });
+      });
+      if (rows.length >= 2) {
+        var cols = ['الجانب', '', ''];
+        var mA = rows[0].a.match(/^([^:]{2,40}):/), mB = rows[0].b.match(/^([^:]{2,40}):/);
+        if (mA) cols[1] = mA[1].trim();
+        if (mB) cols[2] = mB[1].trim();
+        result.table = { cols: cols, rows: rows };
+        result.points = result.points.filter(function (p) { return String(p.t).indexOf('|') === -1; });
+      } else if (cardHits.length >= 2 && !strong) {
+        var c1 = idx.data.cards[cardHits[0].doc.ref], c2 = idx.data.cards[cardHits[1].doc.ref];
+        var trows = [{ aspect: 'Definition', a: c1.definition, b: c2.definition }];
+        var n = Math.max((c1.points || []).length, (c2.points || []).length);
+        for (var i = 0; i < Math.min(n, 5); i++) {
+          trows.push({ aspect: 'Point ' + (i + 1), a: (c1.points || [])[i] || '—', b: (c2.points || [])[i] || '—' });
+        }
+        result.table = { cols: ['الجانب', c1.term, c2.term], rows: trows };
+      }
+    }
+    if (!full) {
+      result.points = result.points.slice(0, 3);
+      if (result.table) result.table.rows = result.table.rows.slice(0, 4);
+    }
+    if (slideHits.length) {
+      var sd = slideHits[0].doc;
+      var qSet2 = new Set(tokens(question));
+      var exLines = sd.text.split('\n').map(cleanSentence).filter(function (l) { return l.length > 20; });
+      exLines.sort(function (a, b) {
+        return overlapScore(tokens(b), qSet2, idx) - overlapScore(tokens(a), qSet2, idx);
+      });
+      result.excerpt = exLines.slice(0, 2).join(' — ').slice(0, 320);
+      if (!result.source) result.source = { lecture: sd.lecture, slide: sd.slide };
+    }
+    return result;
+  }
+
+  var api = { buildIndex: buildIndex, answer: answer, parseMCQ: parseMCQ, tokens: tokens,
+    extractQuestions: extractQuestions, detectMode: detectMode,
+    classifyType: classifyType, answerEssay: answerEssay };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.ISEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);

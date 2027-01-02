@@ -27,7 +27,7 @@ var cropRectEl = document.getElementById('cropRect');
 var cropToggleBtn = document.getElementById('cropToggleBtn');
 var cropResetBtn = document.getElementById('cropResetBtn');
 var crop = { x: 0, y: 0, w: 1, h: 1 };
-var cropEnabled = true;
+var cropEnabled = false;
 function clampCrop(c) {
   c.w = Math.min(1, Math.max(0.08, c.w));
   c.h = Math.min(1, Math.max(0.05, c.h));
@@ -115,7 +115,7 @@ if (cropStage && window.PointerEvent) {
     drag = null;
     clampCrop(crop);
     renderCrop();
-    statusEl.textContent = 'الإطار جاهز حوالين السؤال والاختيارات. دوس «اقرأ السؤال من الصورة».';
+    statusEl.textContent = 'الإطار جاهز. دوس «اقرأ الصورة كلها وحلّها».';
   }
   cropStage.addEventListener('pointerup', endDrag);
   cropStage.addEventListener('pointercancel', endDrag);
@@ -124,14 +124,14 @@ if (cropToggleBtn) cropToggleBtn.addEventListener('click', function () {
   cropEnabled = !cropEnabled;
   renderCrop();
   statusEl.textContent = cropEnabled
-    ? 'حرّك الإطار حوالين السؤال والاختيارات بس.'
-    : 'تمام، هنقرأ الصورة كاملة من غير قص — وهنطلع السؤال والاختيارات بس برضه.';
+    ? 'حرّك الإطار حوالين الجزء اللي عاوز تقرأه بس.'
+    : 'تمام، هنقرأ الصورة كاملة من غير قص، وكل الأسئلة اللي فيها.';
 });
 if (cropResetBtn) cropResetBtn.addEventListener('click', function () {
   crop = { x: 0, y: 0, w: 1, h: 1 };
   cropEnabled = true;
   renderCrop();
-  statusEl.textContent = 'الإطار رجع على الصورة كلها. حرّكه حوالين السؤال والاختيارات بس.';
+  statusEl.textContent = 'الإطار رجع على الصورة كلها.';
 });
 photoInput.addEventListener('change', function () {
   currentFile = photoInput.files[0] || null;
@@ -139,10 +139,10 @@ photoInput.addEventListener('change', function () {
     preview.src = URL.createObjectURL(currentFile);
     if (cropWrap) cropWrap.style.display = 'block';
     crop = { x: 0, y: 0, w: 1, h: 1 };
-    cropEnabled = true;
+    cropEnabled = false;
     renderCrop();
     ocrBtn.disabled = false;
-    statusEl.textContent = 'حرّك الإطار حوالين السؤال والاختيارات بس، وبعدين دوس «اقرأ السؤال من الصورة».';
+    statusEl.textContent = 'الصورة جاهزة. دوس «اقرأ الصورة كلها وحلّها» وهنقرأ كل الأسئلة اللي فيها، اختياري ومقالي.';
   }
 });
 var workerPromise = null;
@@ -275,14 +275,17 @@ function canvasToBlob(canvas) {
 // ---------- Multi-pass OCR with scoring + merge ----------
 function scorePass(text, confidence) {
   var parsed = ISEngine.parseMCQ(text);
+  var questions = [];
+  try { questions = ISEngine.extractQuestions(text); } catch (e) {}
   var words = (text.match(/[A-Za-z]{2,}/g) || []).length;
   var garbage = (text.match(/[^A-Za-z0-9\s?.,:;()\-/'"%]/g) || []).length;
   var score = (confidence || 0)
     + Math.min(parsed.options.filter(Boolean).length, 4) * 22
+    + Math.min(questions.length, 6) * 18
     + Math.min(parsed.question.split(/\s+/).filter(Boolean).length, 25) * 1.2
-    + Math.min(words, 120) * 0.25
+    + Math.min(words, 160) * 0.25
     - garbage * 1.5;
-  return { parsed: parsed, score: score };
+  return { parsed: parsed, questions: questions, score: score };
 }
 function mergePasses(passes) {
   passes.sort(function (a, b) { return b.score - a.score; });
@@ -316,7 +319,28 @@ function mergePasses(passes) {
       seen[key] = true; rawLines.push(t);
     });
   });
+  // Whole-page text: best pass, plus any question another pass found that
+  // the best pass dropped (matched by normalized question prefix).
+  var pageText = best.text;
+  try {
+    var have = {};
+    ISEngine.extractQuestions(pageText).forEach(function (q) {
+      have[q.question.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 40)] = true;
+    });
+    passes.slice(1).forEach(function (p) {
+      ISEngine.extractQuestions(p.text).forEach(function (q) {
+        var key = q.question.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 40);
+        if (key && !have[key]) {
+          have[key] = true;
+          pageText += '\n' + q.question +
+            (q.kind === 'mcq' ? '\n' + q.options.map(function (o, i) {
+              return LETTERS[i] + ') ' + o; }).join('\n') : '');
+        }
+      });
+    });
+  } catch (e) {}
   return { question: question, options: options, rawText: rawLines.join('\n'),
+           pageText: pageText,
            confidence: best.confidence, passes: passes.length,
            ignoredExtra: !!(best.parsed.meta && best.parsed.meta.ignoredExtra) };
 }
@@ -366,6 +390,8 @@ async function recognizeBest(file, onStatus, cropRect) {
       // Early exit: clean parse with high confidence — no need for more passes.
       var got = sc.parsed.options.filter(Boolean).length;
       if (i === 0 && got >= 4 && sc.parsed.question.length >= 15 && res.data.confidence >= 88) break;
+      if (i === 0 && sc.questions.length >= 1 && res.data.confidence >= 90 &&
+          (res.data.text.match(/[A-Za-z]{2,}/g) || []).length >= 20) break;
       if (i === 1 && got >= 4 && passes[0].parsed.options.filter(Boolean).length >= 4 &&
           Math.max(passes[0].confidence, res.data.confidence) >= 85) break;
     } catch (e) { /* try next variant */ }
@@ -375,6 +401,134 @@ async function recognizeBest(file, onStatus, cropRect) {
   return mergePasses(passes);
 }
 window.ISOCR = { recognizeBest: recognizeBest, scorePass: scorePass, mergePasses: mergePasses };
+
+// ---------- Mode / length toggles ----------
+var appMode = 'auto';      // auto | mcq | essay
+var answerLength = 'full'; // full | short
+function wireSeg(id, attr, cb) {
+  var seg = document.getElementById(id);
+  if (!seg) return;
+  seg.querySelectorAll('button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      seg.querySelectorAll('button').forEach(function (x) { x.classList.remove('active'); });
+      b.classList.add('active');
+      cb(b.dataset[attr]);
+    });
+  });
+}
+wireSeg('modeSeg', 'mode', function (m) {
+  appMode = m;
+  optionsBox.style.display = m === 'essay' ? 'none' : 'block';
+});
+wireSeg('lenSeg', 'len', function (l) { answerLength = l; });
+
+// ---------- Answer rendering ----------
+var TYPE_AR = { define: 'تعريف', explain: 'شرح', list: 'عدد / اذكر', compare: 'مقارنة',
+  advdis: 'مزايا وعيوب', steps: 'خطوات / مراحل', scenario: 'حالة تطبيقية', mcq: 'اختياري' };
+function essayHtml(r) {
+  var html = '<div class="essayAns">';
+  if (r.opening) html += '<p>' + escapeHtml(r.opening) + '</p>';
+  if (r.table) {
+    html += '<table><tr>' + r.table.cols.map(function (c) {
+      return '<th>' + escapeHtml(c) + '</th>'; }).join('') + '</tr>';
+    r.table.rows.forEach(function (row) {
+      html += '<tr><td><b>' + escapeHtml(row.aspect) + '</b></td><td>' +
+        escapeHtml(row.a) + '</td><td>' + escapeHtml(row.b) + '</td></tr>';
+    });
+    html += '</table>';
+  }
+  if (r.points && r.points.length) {
+    var ordered = r.type === 'steps' || r.type === 'list';
+    html += ordered ? '<ol>' : '<ul>';
+    r.points.forEach(function (p) {
+      html += '<li>' + (p.h ? '<b>' + escapeHtml(p.h) + ':</b> ' : '') + escapeHtml(p.t) + '</li>';
+    });
+    html += ordered ? '</ol>' : '</ul>';
+  }
+  if (r.example) html += '<p><b>Example:</b> ' + escapeHtml(r.example) + '</p>';
+  if (r.conclusion) html += '<p>' + escapeHtml(r.conclusion) + '</p>';
+  html += '</div>';
+  if (r.ar) html += '<div class="arBox">💡 <b>بالعربي ببساطة:</b> ' + escapeHtml(r.ar) + '</div>';
+  return html;
+}
+function metaHtml(r) {
+  var pct = Math.round((r.confidence || 0) * 100);
+  var html = '<div class="meter"><i style="width:' + pct + '%"></i></div>' +
+    '<div class="small">درجة الثقة: ' + pct + '%' +
+    (pct >= 70 ? ' — ثقة عالية' : pct >= 50 ? ' — ثقة متوسطة، راجع المصدر' : ' — ثقة قليلة، راجع المصدر كويس') + '</div>';
+  if (r.source) {
+    html += '<div class="small">المصدر: ' + escapeHtml(r.source.lecture) +
+      (r.source.slide ? ' — ' + (String(r.source.lecture).indexOf('الكتاب') !== -1 ? 'صفحة ' : 'سلايد ') + r.source.slide : '') + '</div>';
+  }
+  if (r.excerpt) html += '<div class="excerpt">' + escapeHtml(r.excerpt) + '</div>';
+  return html;
+}
+function solveQuestion(q) {
+  if (q.kind === 'mcq' && q.options && q.options.filter(Boolean).length >= 2) {
+    var opts = q.options.filter(Boolean);
+    var r = ISEngine.answer(idx, q.question, opts);
+    return '<div class="mcqAns">' + LETTERS[r.answerIndex] + ') ' + escapeHtml(opts[r.answerIndex]) + '</div>' +
+      metaHtml(r) + '<p style="line-height:1.8">' + escapeHtml(r.explanation) + '</p>';
+  }
+  var e = ISEngine.answerEssay(idx, q.question, { length: answerLength });
+  return essayHtml(e) + metaHtml(e);
+}
+
+// ---------- Detected questions from the whole page ----------
+var detectedQuestions = [];
+function renderQuestions(questions) {
+  detectedQuestions = questions;
+  var box = document.getElementById('questionsBox');
+  if (!box) return;
+  if (!questions.length) { box.innerHTML = ''; return; }
+  var mcqN = questions.filter(function (q) { return q.kind === 'mcq'; }).length;
+  var html = '<div class="card"><label>الأسئلة اللي لقيناها في الصورة: ' + questions.length +
+    ' (' + mcqN + ' اختياري، ' + (questions.length - mcqN) + ' مقالي)</label>' +
+    '<p class="small">راجع كل سؤال وعدّل أي غلطة قراءة، والإجابة تحت كل سؤال. لو عدّلت، دوس «جاوب تاني».</p>';
+  questions.forEach(function (q, i) {
+    html += '<div class="qcard" id="qcard' + i + '">' +
+      '<span class="qbadge">سؤال ' + (i + 1) + ' — ' + (TYPE_AR[q.type] || q.type) + '</span>' +
+      '<textarea dir="ltr" id="qtext' + i + '">' + escapeHtml(q.question) + '</textarea>';
+    if (q.kind === 'mcq') {
+      q.options.forEach(function (opt, oi) {
+        html += '<div class="opt"><span>' + LETTERS[oi] + '</span>' +
+          '<input type="text" dir="ltr" id="qopt' + i + '_' + oi + '" value="' +
+          escapeHtml(opt).replace(/"/g, '&quot;') + '"></div>';
+      });
+    }
+    html += '<button type="button" class="secondary" data-solve="' + i + '">جاوب تاني</button>' +
+      '<div id="qresult' + i + '" style="margin-top:12px"></div></div>';
+  });
+  html += '</div>';
+  box.innerHTML = html;
+  box.querySelectorAll('[data-solve]').forEach(function (b) {
+    b.addEventListener('click', function () { solveCard(+b.dataset.solve); });
+  });
+  questions.forEach(function (_, i) { solveCard(i); });
+  box.scrollIntoView({ behavior: 'smooth' });
+}
+function solveCard(i) {
+  var q = detectedQuestions[i];
+  if (!q) return;
+  q.question = document.getElementById('qtext' + i).value.trim();
+  if (q.kind === 'mcq') {
+    q.options = q.options.map(function (_, oi) {
+      var el = document.getElementById('qopt' + i + '_' + oi);
+      return el ? el.value.trim() : '';
+    });
+  }
+  document.getElementById('qresult' + i).innerHTML = solveQuestion(q);
+}
+function filterByMode(questions) {
+  if (appMode === 'mcq') return questions.filter(function (q) { return q.kind === 'mcq'; });
+  if (appMode === 'essay') {
+    return questions.map(function (q) {
+      return q.kind === 'essay' ? q
+        : { kind: 'essay', question: q.question, type: ISEngine.classifyType(q.question) };
+    });
+  }
+  return questions;
+}
 
 ocrBtn.addEventListener('click', async function () {
   if (!currentFile) return;
@@ -387,22 +541,28 @@ ocrBtn.addEventListener('click', async function () {
       merged = await recognizeBest(currentFile, function (s) { statusEl.textContent = s; }, cropRect);
     } catch (cropErr) {
       if (!cropRect) throw cropErr;
-      // Cropped read failed entirely: retry once on the full image.
       statusEl.textContent = 'قراءة الجزء المقصوص ما نفعتش، هجرّب الصورة كاملة…';
       merged = await recognizeBest(currentFile, function (s) { statusEl.textContent = s; }, null);
     }
-    document.getElementById('question').value = merged.question;
-    renderOptions(merged.options.length >= 2 ? merged.options : ['', '', '', '']);
     var rawEl = document.getElementById('rawText');
-    if (rawEl) rawEl.value = merged.rawText;
+    if (rawEl) rawEl.value = merged.pageText || merged.rawText;
     var rawDetails = document.getElementById('rawDetails');
-    if (rawDetails) rawDetails.open = false; // raw text stays collapsed
-    var n = merged.options.filter(Boolean).length;
-    statusEl.textContent = n >= 2
-      ? 'اتقرأ السؤال و' + n + ' اختيارات بس (' + merged.passes + ' مرحلة قراءة).' +
-        (merged.ignoredExtra ? ' تجاهلت أي كلام زيادة حوالين السؤال والاختيارات.' : '') +
-        ' راجعهم وعدّل أي غلطة، وبعدين دوس «جاوب».'
-      : 'القراءة ما طلعتش اختيارات واضحة. جرّب تقصّ الإطار حوالين السؤال والاختيارات بس، أو صوّر صورة أوضح.';
+    if (rawDetails) rawDetails.open = false;
+    var det = ISEngine.detectMode(merged.pageText || merged.rawText);
+    var questions = filterByMode(det.questions);
+    if (questions.length) {
+      renderQuestions(questions);
+      // Also fill the manual box with the first question for quick edits.
+      document.getElementById('question').value = questions[0].question;
+      if (questions[0].kind === 'mcq') renderOptions(questions[0].options);
+      statusEl.textContent = 'قرينا الصورة كلها (' + merged.passes + ' مرحلة قراءة) ولقينا ' +
+        questions.length + ' سؤال: ' + det.mcq + ' اختياري و' + det.essay +
+        ' مقالي. الإجابات تحت كل سؤال، راجعها وعدّل أي غلطة قراءة.';
+    } else {
+      document.getElementById('question').value = merged.question;
+      renderOptions(merged.options.length >= 2 ? merged.options : ['', '', '', '']);
+      statusEl.textContent = 'ما لقيناش أسئلة واضحة في الصورة. جرّب صورة أوضح، أو اكتب السؤال بنفسك تحت.';
+    }
   } catch (e) {
     statusEl.textContent = 'حصلت مشكلة في قراءة الصورة. جرّب صورة أوضح أو اكتب السؤال يدويًا.';
   }
@@ -410,29 +570,50 @@ ocrBtn.addEventListener('click', async function () {
 });
 var reparseBtn = document.getElementById('reparseBtn');
 if (reparseBtn) reparseBtn.addEventListener('click', function () {
-  var parsed = ISEngine.parseMCQ(document.getElementById('rawText').value);
-  document.getElementById('question').value = parsed.question;
-  renderOptions(parsed.options.length >= 2 ? parsed.options : ['', '', '', '']);
-  statusEl.textContent = 'اتحدّث السؤال والاختيارات بس من النص المعدّل.' +
-    (parsed.meta && parsed.meta.ignoredExtra ? ' تجاهلت أي كلام زيادة حوالين السؤال والاختيارات.' : '');
+  var det = ISEngine.detectMode(document.getElementById('rawText').value);
+  var questions = filterByMode(det.questions);
+  if (questions.length) {
+    renderQuestions(questions);
+    statusEl.textContent = 'اتحدّثت الأسئلة من النص المعدّل: ' + questions.length + ' سؤال.';
+  } else {
+    statusEl.textContent = 'النص المعدّل ما فيهوش أسئلة واضحة.';
+  }
 });
 document.getElementById('answerBtn').addEventListener('click', function () {
   var q = document.getElementById('question').value.trim();
   var opts = Array.from(document.querySelectorAll('.optInput')).map(function (i) { return i.value.trim(); }).filter(Boolean);
-  if (!q || opts.length < 2) { alert('اكتب السؤال واختيارين على الأقل.'); return; }
-  var r = ISEngine.answer(idx, q, opts);
+  if (!q) { alert('اكتب السؤال الأول.'); return; }
   var box = document.getElementById('result');
   box.style.display = 'block';
-  document.getElementById('answerText').textContent = LETTERS[r.answerIndex] + ') ' + opts[r.answerIndex];
-  var pct = Math.round(r.confidence * 100);
-  document.getElementById('confBar').style.width = pct + '%';
-  document.getElementById('confText').textContent = 'درجة الثقة: ' + pct + '%' +
-    (pct >= 70 ? ' — ثقة عالية' : pct >= 50 ? ' — ثقة متوسطة، راجع المصدر' : ' — ثقة قليلة، راجع المصدر كويس') +
-    (r.negated ? ' (السؤال فيه نفي NOT/EXCEPT، وخدته في الاعتبار)' : '');
-  document.getElementById('explanation').textContent = r.explanation;
-  document.getElementById('sourceText').textContent = r.source
-    ? 'المصدر: ' + r.source.lecture + ' — سلايد ' + r.source.slide : '';
-  document.getElementById('excerpt').textContent = r.excerpt || '';
+  var essayBox = document.getElementById('essayResult');
+  var asEssay = appMode === 'essay' || (appMode === 'auto' && opts.length < 2);
+  if (asEssay) {
+    var e = ISEngine.answerEssay(idx, q, { length: answerLength });
+    document.getElementById('answerText').textContent =
+      'إجابة مقالية — ' + (TYPE_AR[e.type] || e.type);
+    if (essayBox) essayBox.innerHTML = essayHtml(e);
+    var pct = Math.round(e.confidence * 100);
+    document.getElementById('confBar').style.width = pct + '%';
+    document.getElementById('confText').textContent = 'درجة الثقة: ' + pct + '%';
+    document.getElementById('explanation').textContent = '';
+    document.getElementById('sourceText').textContent = e.source
+      ? 'المصدر: ' + e.source.lecture + ' — صفحة/سلايد ' + e.source.slide : '';
+    document.getElementById('excerpt').textContent = e.excerpt || '';
+  } else {
+    if (opts.length < 2) { alert('اكتب اختيارين على الأقل، أو اختار وضع المقالي.'); return; }
+    var r = ISEngine.answer(idx, q, opts);
+    if (essayBox) essayBox.innerHTML = '';
+    document.getElementById('answerText').textContent = LETTERS[r.answerIndex] + ') ' + opts[r.answerIndex];
+    var pct2 = Math.round(r.confidence * 100);
+    document.getElementById('confBar').style.width = pct2 + '%';
+    document.getElementById('confText').textContent = 'درجة الثقة: ' + pct2 + '%' +
+      (pct2 >= 70 ? ' — ثقة عالية' : pct2 >= 50 ? ' — ثقة متوسطة، راجع المصدر' : ' — ثقة قليلة، راجع المصدر كويس') +
+      (r.negated ? ' (السؤال فيه نفي NOT/EXCEPT، وخدته في الاعتبار)' : '');
+    document.getElementById('explanation').textContent = r.explanation;
+    document.getElementById('sourceText').textContent = r.source
+      ? 'المصدر: ' + r.source.lecture + ' — سلايد ' + r.source.slide : '';
+    document.getElementById('excerpt').textContent = r.excerpt || '';
+  }
   box.scrollIntoView({ behavior: 'smooth' });
 });
 // browse/search

@@ -49,10 +49,21 @@ button:disabled{opacity:.55}
 .hidden{display:none}
 .lec{border-bottom:1px solid var(--line);padding:10px 0}.lec b{color:var(--blue)}
 #status{font-size:14px;color:var(--muted);margin-top:8px;min-height:20px}
+.seg{display:flex;gap:6px;margin:8px 0}.seg button{margin:0;padding:10px 6px;background:#e8f0f8;color:var(--blue);font-size:15px}
+.seg button.active{background:var(--blue);color:#fff}
+.qcard{border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px;background:#fff}
+.qbadge{display:inline-block;background:#e8f0f8;color:var(--blue);border-radius:99px;padding:2px 12px;font-size:13px;font-weight:700;margin-bottom:8px}
+.essayAns{direction:ltr;text-align:left;line-height:1.75;font-size:16px}
+.essayAns ul,.essayAns ol{padding-left:22px;margin:8px 0}
+.essayAns table{width:100%;border-collapse:collapse;margin:10px 0;font-size:14px}
+.essayAns th,.essayAns td{border:1px solid var(--line);padding:8px;vertical-align:top;text-align:left}
+.essayAns th{background:#e8f0f8}
+.arBox{background:#f2f8f3;border:1px solid #cfe6d6;border-radius:10px;padding:10px;line-height:1.9;margin-top:10px}
+.mcqAns{font-size:19px;font-weight:800;color:var(--green);direction:ltr;text-align:left}
 </style>
 </head>
 <body>
-<header><h1>مساعد IS 📚</h1><p>صوّر سؤال اختياري، وأنا أجاوبك من المحاضرات — من غير نت بعد التثبيت.</p></header>
+<header><h1>مساعد IS 📚</h1><p>صوّر الصفحة كلها — اختياري أو مقالي — وأنا أقرأ كل الأسئلة وأجاوبك من الكتاب والمحاضرات، من غير نت بعد التثبيت.</p></header>
 <main>
 <div class="tabs">
 <button id="tabAsk" class="active">اسأل بصورة</button>
@@ -61,11 +72,22 @@ button:disabled{opacity:.55}
 
 <section id="askView">
 <div class="card">
-<label>١) صوّر السؤال أو اختار صورة</label>
-<p class="small" style="margin:4px 0 8px">📸 عشان القراءة تطلع مظبوطة: قرّب الكاميرا لحد ما السؤال والاختيارات يملوا الصورة، صوّر من فوق على طول مش بزاوية، في نور كويس، وابعد عن لمعة الشاشة والضل. لو السؤال على شاشة، سكرين شوت أوضح من التصوير.</p>
+<label>١) صوّر الصفحة كلها أو اختار صورة</label>
+<p class="small" style="margin:4px 0 8px">📸 البرنامج بيقرأ الصورة كلها ويحل كل الأسئلة اللي فيها، اختياري ومقالي. عشان القراءة تطلع مظبوطة: صوّر من فوق على طول مش بزاوية، في نور كويس، وابعد عن لمعة الشاشة والضل. لو الأسئلة على شاشة، سكرين شوت أوضح من التصوير.</p>
+<label style="margin-top:4px">نوع الأسئلة</label>
+<div class="seg" id="modeSeg">
+<button type="button" data-mode="auto" class="active">تلقائي 🤖</button>
+<button type="button" data-mode="mcq">اختياري</button>
+<button type="button" data-mode="essay">مقالي</button>
+</div>
+<label style="margin-top:4px">طول إجابة المقالي</label>
+<div class="seg" id="lenSeg">
+<button type="button" data-len="full" class="active">كاملة 📝</button>
+<button type="button" data-len="short">مختصرة</button>
+</div>
 <input id="photo" type="file" accept="image/*" capture="environment">
 <div id="cropWrap">
-<p id="cropHint">✂️ حرّك الإطار حوالين السؤال والاختيارات بس، عشان الكاميرا تقرأ السؤال والاختيارات فقط لا غير. اسحب الإطار نفسه عشان تحرّكه، واسحب الدواير اللي على أطرافه عشان تكبّره أو تصغّره.</p>
+<p id="cropHint">✂️ لو عاوز تقرأ جزء معين بس، حرّك الإطار حواليه. ولو عاوز الصفحة كلها، سيب «بدون قص» زي ما هي.</p>
 <div id="cropStage">
 <img id="preview" alt="">
 <div id="cropRect">
@@ -85,11 +107,13 @@ button:disabled{opacity:.55}
 </div>
 </div>
 <div id="status"></div>
-<button id="ocrBtn" class="secondary" disabled>اقرأ السؤال من الصورة</button>
+<button id="ocrBtn" class="secondary" disabled>اقرأ الصورة كلها وحلّها</button>
 </div>
 
+<div id="questionsBox"></div>
+
 <div class="card">
-<label>٢) راجع السؤال والاختيارات (عدّل أي غلطة قراءة)</label>
+<label>٢) أو اكتب سؤال بنفسك (اختياري أو مقالي)</label>
 <textarea id="question" dir="ltr" placeholder="Question text..."></textarea>
 <div id="options"></div>
 <details id="rawDetails" style="margin-top:12px">
@@ -97,11 +121,11 @@ button:disabled{opacity:.55}
 <textarea id="rawText" dir="ltr" style="min-height:130px;margin-top:8px" placeholder="Full OCR text will appear here..."></textarea>
 <button id="reparseBtn" class="secondary" type="button">استخدم النص ده بعد التعديل</button>
 </details>
-<button id="answerBtn">جاوب من المحاضرات</button>
+<button id="answerBtn">جاوب من الكتاب والمحاضرات</button>
 </div>
 
 <div class="card" id="result">
-<div class="small">الإجابة الأقرب للمحاضرات:</div>
+<div class="small">الإجابة من الكتاب والمحاضرات:</div><div id="essayResult"></div>
 <div id="answerText"></div>
 <div class="meter"><i id="confBar" style="width:0%"></i></div>
 <div class="small" id="confText"></div>
